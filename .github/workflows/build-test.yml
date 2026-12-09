@@ -36,15 +36,17 @@ jobs:
             runner: macos-15
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/cache-rust-build
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/cache-rust-build
         with:
           cache-name: rust-tests
           key-postfix: ${{ matrix.platform.name }}
-      - uses: ./.github/actions/install-uv
+      - uses: $/.github/actions/install-uv
         with:
           python-version: "3.12"
-      - uses: ./.github/actions/install-python-deps
-      - uses: ./.github/actions/run-cargo-tests
+      - uses: $/.github/actions/install-python-deps
+      - uses: $/.github/actions/run-cargo-tests
 
   build:
     needs: rust_tests
@@ -100,12 +102,14 @@ jobs:
             is-musl: false
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/cache-rust-build
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/cache-rust-build
         with:
           cache-name: wheel-build
           key-postfix: ${{ matrix.platform.target }}-release
 
-      - uses: ./.github/actions/build-wheel
+      - uses: $/.github/actions/build-wheel
         with:
           target: ${{ matrix.platform.target }}
           args: --release --out dist
@@ -113,7 +117,7 @@ jobs:
           # set maturin's container to "off" when using the job-level container (musl)
           maturin-container: ${{ matrix.platform.is-musl && 'off' || '' }}
           before-script-linux: ${{ matrix.platform.before-script }}
-      - uses: ./.github/actions/upload-wheels
+      - uses: $/.github/actions/upload-wheels
         with:
           name: wheels-${{ matrix.platform.name }}
           path: dist
@@ -122,13 +126,15 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Build sdist
-        uses: ./.github/actions/build-wheel
+        uses: $/.github/actions/build-wheel
         with:
           command: sdist
           args: --out dist
       - name: Upload sdist
-        uses: ./.github/actions/upload-wheels
+        uses: $/.github/actions/upload-wheels
         with:
           name: wheels-sdist
           path: dist
@@ -217,14 +223,16 @@ jobs:
             is-min-deps: true
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/install-uv
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/install-uv
         with:
           python-version: ${{ matrix.config.python-version }}
-      - uses: ./.github/actions/download-wheels
+      - uses: $/.github/actions/download-wheels
         with:
           name: wheels-${{ matrix.config.platform-name }}
           path: dist
-      - uses: ./.github/actions/run-python-tests
+      - uses: $/.github/actions/run-python-tests
         with:
           min-deps: ${{ matrix.config.is-min-deps }}
 
@@ -235,19 +243,21 @@ jobs:
     container: ghcr.io/astral-sh/uv:0.9.11-alpine
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         shell: sh
         run: |
           apk add tar python3 py3-pip py3-psutil gcc python3-dev musl-dev linux-headers
 
-      - uses: ./.github/actions/install-uv
+      - uses: $/.github/actions/install-uv
         with:
           python-version: "3.12"
-      - uses: ./.github/actions/download-wheels
+      - uses: $/.github/actions/download-wheels
         with:
           name: wheels-linux-musl-x86_64
           path: dist
 
       - name: Run musl tests
-        uses: ./.github/actions/run-python-tests
+        uses: $/.github/actions/run-python-tests

@@ -26,6 +26,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         if: ${{ steps.release.outputs.release_created }}
+        with:
+          persist-credentials: false
 
       - name: Download artifacts from CI
         uses: dawidd6/action-download-artifact@v28
