@@ -800,7 +800,7 @@ dependencies = [
 [[package]]
 name = "om-file-format-sys"
 version = "0.0.0"
-source = "git+https://github.com/open-meteo/om-file-format?rev=18bee8578d953bd95ad7de1ae688faa7cf421f7c#18bee8578d953bd95ad7de1ae688faa7cf421f7c"
+source = "git+https://github.com/open-meteo/om-file-format?rev=7d16d529f2a242c6452a93a2e9b3222be5d1a36c#7d16d529f2a242c6452a93a2e9b3222be5d1a36c"
 dependencies = [
  "bindgen",
  "cc",
@@ -810,7 +810,7 @@ dependencies = [
 [[package]]
 name = "omfiles"
 version = "0.1.0"
-source = "git+https://github.com/open-meteo/rust-omfiles?rev=00c582d71b005f5bf3585eda0d8f245eec6f6311#00c582d71b005f5bf3585eda0d8f245eec6f6311"
+source = "git+https://github.com/open-meteo/rust-omfiles?rev=1b702856912066b33919d862d72c534aae68574b#1b702856912066b33919d862d72c534aae68574b"
 dependencies = [
  "async-executor",
  "async-lock",
@@ -1039,9 +1039,9 @@ dependencies = [
 
 [[package]]
 name = "pyo3-stub-gen"
-version = "0.23.2"
+version = "0.23.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1ad39dbdf4d65a7b4f5cf5d02c0d6fb5d72a1110df4715ebb74634d379ef2ce"
+checksum = "111b01c874bd90a65b31412077467e52a8f2993a0aa5e06d885df93512463526"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1064,9 +1064,9 @@ dependencies = [
 
 [[package]]
 name = "pyo3-stub-gen-derive"
-version = "0.23.2"
+version = "0.23.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9d511131ec1f75fbaba63d70016de31e969273659e4e71ea8fadd339822eb71"
+checksum = "d82a32937b88ef0c95b794628f55a0a98d042ed0ecef92b7265687fb45c9a2ce"
 dependencies = [
  "heck",
  "indexmap",

@@ -1,8 +1,7 @@
-import datetime
+import asyncio
 import os
 import tempfile
 import threading
-from pathlib import Path
 
 import fsspec
 import numpy as np
@@ -10,11 +9,17 @@ import numpy.typing as npt
 import omfiles
 import pytest
 import xarray as xr
+from aiohttp import web
+from aiohttp.test_utils import TestServer
+from fsspec.implementations.cached import CachingFileSystem
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
 from s3fs import S3FileSystem
 
-from .test_utils import filter_numpy_size_warning, find_chunk_for_timestamp
+from .test_utils import filter_numpy_size_warning
+
+S3_TEST_FILE = "test-bucket/temperature.om"
+S3_SELECTION = np.s_[2:4, 3:6, :100]
 
 # --- Fixtures ---
 
@@ -29,46 +34,38 @@ def local_fs():
     return LocalFileSystem()
 
 
-@pytest.fixture
-def s3_test_file():
-    last_week = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(weeks=1)
-    # this info is currently hardcoded in the open-meteo source code:
-    # https://github.com/open-meteo/open-meteo/blob/a754d80904d7993329faceafaa52645a09cd662c/Sources/App/Icon/Icon.swift#L69
-    icon_d2_timesteps_per_chunk_file = 121
-    icon_d2_dt_seconds = 3600
-    last_week_chunk = find_chunk_for_timestamp(last_week, icon_d2_timesteps_per_chunk_file, icon_d2_dt_seconds)
-    return f"openmeteo/data/dwd_icon_d2/temperature_2m/chunk_{last_week_chunk}.om"
+@pytest.fixture(scope="module")
+def s3_test_data():
+    return create_test_data(shape=(6, 8, 120))
 
 
-@pytest.fixture
-def s3_spatial_test_file():
-    # Get path to yesterdays 0000Z run, 12 UTC forecast
-    yesterday = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=1)
-    year = yesterday.strftime("%Y")
-    month = yesterday.strftime("%m")
-    day = yesterday.strftime("%d")
-    # File name pattern: YYYY-MM-DDT1200.om
-    file_name = f"{yesterday.strftime('%Y-%m-%d')}T1200.om"
-    # Use the 0000Z run
-    return f"openmeteo/data_spatial/dwd_icon/{year}/{month}/{day}/0000Z/{file_name}"
+@pytest.fixture(scope="module")
+def s3_options(tmp_path_factory, s3_test_data):
+    path = tmp_path_factory.mktemp("s3") / "temperature.om"
+    writer = omfiles.OmFileWriter(str(path))
+    variable = writer.write_array(s3_test_data, chunks=[2, 2, 30], name="temperature", compression="fpx_xor_2d")
+    writer.close(variable)
 
+    async def serve_file(request):
+        return web.FileResponse(path)
 
-@pytest.fixture
-def s3_backend():
-    return S3FileSystem(anon=True, default_block_size=65536, default_cache_type="none")
-
-
-@pytest.fixture
-def s3_backend_with_cache():
-    s3_fs = S3FileSystem(anon=True, default_block_size=65536, default_cache_type="none")
-    from fsspec.implementations.cached import CachingFileSystem
-
-    return CachingFileSystem(fs=s3_fs, cache_check=3600, cache_storage="cache", check_files=False, same_names=False)
-
-
-@pytest.fixture
-async def s3_backend_async():
-    return S3FileSystem(anon=True, asynchronous=True, default_block_size=65536, default_cache_type="none")
+    app = web.Application()
+    app.router.add_get(f"/{S3_TEST_FILE}", serve_file)
+    # Synchronous S3 reads block the test thread while the server responds.
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    server = TestServer(app)
+    try:
+        asyncio.run_coroutine_threadsafe(server.start_server(), loop).result()
+        yield {"endpoint_url": str(server.make_url("/")).rstrip("/"), "anon": True, "default_block_size": 4096}
+    finally:
+        try:
+            asyncio.run_coroutine_threadsafe(server.close(), loop).result()
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join()
+            loop.close()
 
 
 # --- Helpers ---
@@ -100,57 +97,38 @@ def test_local_read(local_fs, temp_om_file):
     np.testing.assert_array_equal(data, np.arange(25).reshape(5, 5))
 
 
-def test_s3_read(s3_backend, s3_test_file):
-    reader = omfiles.OmFileReader.from_fsspec(s3_backend, s3_test_file)
-    data = reader[200:202, 300:303, 0:100]
-    assert data.shape == (2, 3, 100)
+def assert_s3_slice(data, s3_test_data):
     assert data.dtype == np.float32
     assert np.isfinite(data).all()
+    np.testing.assert_array_equal(data, s3_test_data[S3_SELECTION])
 
 
-def test_s3_read_with_cache(s3_backend_with_cache, s3_test_file):
-    reader = omfiles.OmFileReader.from_fsspec(s3_backend_with_cache, s3_test_file)
-    data = reader[200:202, 300:303, 0:100]
-    assert data.shape == (2, 3, 100)
-    assert data.dtype == np.float32
-    assert np.isfinite(data).all()
+@pytest.mark.parametrize("cached", [False, True], ids=["uncached", "cached"])
+def test_s3_read(s3_options, s3_test_data, tmp_path, cached):
+    fs = S3FileSystem(**s3_options)
+    if cached:
+        fs = CachingFileSystem(fs=fs, cache_storage=str(tmp_path / "cache"))
+    with omfiles.OmFileReader.from_fsspec(fs, S3_TEST_FILE) as reader:
+        assert_s3_slice(reader[S3_SELECTION], s3_test_data)
 
 
-# This test is slow, because currently async caching is not supported in fsspec
-# https://github.com/fsspec/filesystem_spec/issues/1772
 @pytest.mark.asyncio
-async def test_s3_read_async(s3_backend_async, s3_test_file):
-    reader = await omfiles.OmFileReaderAsync.from_fsspec(s3_backend_async, s3_test_file)
-    data = await reader.read_array((slice(200, 202), slice(300, 303), slice(0, 100)))
-    assert data.shape == (2, 3, 100)
-    assert data.dtype == np.float32
-    assert np.isfinite(data).all()
+async def test_s3_read_async(s3_options, s3_test_data):
+    fs = S3FileSystem(**s3_options, asynchronous=True)
+    reader = await omfiles.OmFileReaderAsync.from_fsspec(fs, S3_TEST_FILE)
+    assert_s3_slice(await reader.read_array(S3_SELECTION), s3_test_data)
 
 
 @filter_numpy_size_warning
-def test_s3_xarray(s3_spatial_test_file):
-    # The way described in the xarray documentation does not really use the caching mechanism
-    # https://tutorial.xarray.dev/intermediate/remote_data/remote-data.html#reading-data-from-cloud-storage
-    # fs = fsspec.filesystem("s3", anon=True)
-    # fsspec_caching = {
-    #     "cache_type": "blockcache",  # block cache stores blocks of fixed size and uses eviction using a LRU strategy.
-    #     "block_size": 8
-    #     * 1024
-    #     * 1024,  # size in bytes per block, adjust depends on the file size but the recommended size is in the MB
-    # }
-    # backend = fs.open(s3_spatial_test_file, **fsspec_caching)
-
+def test_s3_xarray(s3_options, s3_test_data, tmp_path):
     backend = fsspec.open(
-        f"blockcache::s3://{s3_spatial_test_file}",
+        f"blockcache::s3://{S3_TEST_FILE}",
         mode="rb",
-        s3={"anon": True, "default_block_size": 65536},
-        blockcache={"cache_storage": "cache", "same_names": True},
+        s3=s3_options,
+        blockcache={"cache_storage": str(tmp_path / "cache")},
     )
-
-    ds = xr.open_dataset(backend, engine="om")  # type: ignore
-    # ds = xr.open_dataset(backend, engine="om")
-    assert any(ds.variables.keys())
-    assert np.isfinite(ds["temperature_2m"][100, 200].values)
+    with xr.open_dataset(backend, engine="om") as ds:
+        assert_s3_slice(ds["temperature"][S3_SELECTION].values, s3_test_data)
 
 
 def test_fsspec_reader_close(local_fs, temp_om_file):
