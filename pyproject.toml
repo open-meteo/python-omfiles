@@ -56,7 +56,6 @@ documentation = [
     "myst-parser>=4.0"
 ]
 test = [
-    "aiohttp>=3.8",
     "ruff>=0.15",
     "pytest>=8.0",
     "pytest-asyncio>=1.1.0",
