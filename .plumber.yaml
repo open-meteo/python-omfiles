@@ -19,5 +19,6 @@ github:
         - dawidd6/action-download-artifact
         - googleapis/release-please-action
         - PyO3/maturin-action
+        - Swatinem/rust-cache
       includePlumberDefaults: false
       minimumStars: 0
