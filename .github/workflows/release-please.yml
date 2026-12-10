@@ -26,6 +26,8 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7
         if: ${{ steps.release.outputs.release_created }}
+        with:
+          persist-credentials: false
 
       - name: Download artifacts from CI
         uses: dawidd6/action-download-artifact@v28
@@ -63,5 +65,6 @@ jobs:
         if: ${{ steps.release.outputs.release_created }}
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: 1.16.0
           command: upload
           args: --non-interactive --skip-existing dist/*
