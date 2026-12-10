@@ -1,3 +1,4 @@
+import asyncio
 import os
 import tempfile
 import threading
@@ -8,10 +9,11 @@ import numpy.typing as npt
 import omfiles
 import pytest
 import xarray as xr
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from fsspec.implementations.cached import CachingFileSystem
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
-from moto.server import ThreadedMotoServer
 from s3fs import S3FileSystem
 
 from .test_utils import filter_numpy_size_warning
@@ -43,17 +45,27 @@ def s3_options(tmp_path_factory, s3_test_data):
     writer = omfiles.OmFileWriter(str(path))
     variable = writer.write_array(s3_test_data, chunks=[2, 2, 30], name="temperature", compression="fpx_xor_2d")
     writer.close(variable)
-    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0)
-    server.start()
+
+    async def serve_file(request):
+        return web.FileResponse(path)
+
+    app = web.Application()
+    app.router.add_get(f"/{S3_TEST_FILE}", serve_file)
+    # Synchronous S3 reads block the test thread while the server responds.
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever)
+    thread.start()
+    server = TestServer(app)
     try:
-        host, port = server.get_host_and_port()
-        options = {"endpoint_url": f"http://{host}:{port}", "key": "test", "secret": "test", "default_block_size": 4096}
-        fs = S3FileSystem(**options)
-        fs.mkdir("test-bucket")
-        fs.put_file(str(path), S3_TEST_FILE)
-        yield options
+        asyncio.run_coroutine_threadsafe(server.start_server(), loop).result()
+        yield {"endpoint_url": str(server.make_url("/")).rstrip("/"), "anon": True, "default_block_size": 4096}
     finally:
-        server.stop()
+        try:
+            asyncio.run_coroutine_threadsafe(server.close(), loop).result()
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join()
+            loop.close()
 
 
 # --- Helpers ---
