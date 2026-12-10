@@ -1,7 +1,6 @@
 import os
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import fsspec
 import numpy as np
@@ -12,9 +11,13 @@ import xarray as xr
 from fsspec.implementations.cached import CachingFileSystem
 from fsspec.implementations.local import LocalFileSystem
 from fsspec.implementations.memory import MemoryFileSystem
+from moto.server import ThreadedMotoServer
 from s3fs import S3FileSystem
 
 from .test_utils import filter_numpy_size_warning
+
+S3_TEST_FILE = "test-bucket/temperature.om"
+S3_SELECTION = np.s_[2:4, 3:6, :100]
 
 # --- Fixtures ---
 
@@ -29,80 +32,28 @@ def local_fs():
     return LocalFileSystem()
 
 
-@pytest.fixture
-def s3_test_file():
-    return "test-bucket/temperature.om"
-
-
-@pytest.fixture
+@pytest.fixture(scope="module")
 def s3_test_data():
     return create_test_data(shape=(6, 8, 120))
 
 
-@pytest.fixture
-def s3_options(tmp_path, s3_test_file, s3_test_data):
-    path = tmp_path / "temperature.om"
+@pytest.fixture(scope="module")
+def s3_options(tmp_path_factory, s3_test_data):
+    path = tmp_path_factory.mktemp("s3") / "temperature.om"
     writer = omfiles.OmFileWriter(str(path))
     variable = writer.write_array(s3_test_data, chunks=[2, 2, 30], name="temperature", compression="fpx_xor_2d")
     writer.close(variable)
-    payload = path.read_bytes()
-
-    class ObjectHandler(BaseHTTPRequestHandler):
-        def do_HEAD(self):
-            self.serve_object()
-
-        def do_GET(self):
-            self.serve_object()
-
-        def serve_object(self):
-            if self.path != f"/{s3_test_file}":
-                self.send_error(404)
-                return
-
-            byte_range = self.headers.get("Range")
-            if byte_range is None:
-                self.send_response(200)
-                body = payload
-            else:
-                start, end = map(int, byte_range.removeprefix("bytes=").split("-"))
-                end = min(end, len(payload) - 1)
-                self.send_response(206)
-                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
-                body = payload[start : end + 1]
-
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            if self.command == "GET":
-                self.wfile.write(body)
-
-    with ThreadingHTTPServer(("127.0.0.1", 0), ObjectHandler) as server:
-        worker = threading.Thread(target=server.serve_forever)
-        worker.start()
-        try:
-            yield {
-                "anon": True,
-                "endpoint_url": f"http://127.0.0.1:{server.server_port}",
-                "default_block_size": 4096,
-                "default_cache_type": "none",
-            }
-        finally:
-            server.shutdown()
-            worker.join()
-
-
-@pytest.fixture
-def s3_backend(s3_options):
-    return S3FileSystem(**s3_options)
-
-
-@pytest.fixture
-def s3_backend_with_cache(s3_backend, tmp_path):
-    return CachingFileSystem(fs=s3_backend, cache_storage=str(tmp_path / "cache"))
-
-
-@pytest.fixture
-async def s3_backend_async(s3_options):
-    return S3FileSystem(**s3_options, asynchronous=True)
+    server = ThreadedMotoServer(ip_address="127.0.0.1", port=0)
+    server.start()
+    try:
+        host, port = server.get_host_and_port()
+        options = {"endpoint_url": f"http://{host}:{port}", "key": "test", "secret": "test", "default_block_size": 4096}
+        fs = S3FileSystem(**options)
+        fs.mkdir("test-bucket")
+        fs.put_file(str(path), S3_TEST_FILE)
+        yield options
+    finally:
+        server.stop()
 
 
 # --- Helpers ---
@@ -134,45 +85,38 @@ def test_local_read(local_fs, temp_om_file):
     np.testing.assert_array_equal(data, np.arange(25).reshape(5, 5))
 
 
-def test_s3_read(s3_backend, s3_test_file, s3_test_data):
-    reader = omfiles.OmFileReader.from_fsspec(s3_backend, s3_test_file)
-    data = reader[2:4, 3:6, 0:100]
-    assert data.shape == (2, 3, 100)
+def assert_s3_slice(data, s3_test_data):
     assert data.dtype == np.float32
     assert np.isfinite(data).all()
-    np.testing.assert_array_equal(data, s3_test_data[2:4, 3:6, 0:100])
+    np.testing.assert_array_equal(data, s3_test_data[S3_SELECTION])
 
 
-def test_s3_read_with_cache(s3_backend_with_cache, s3_test_file, s3_test_data):
-    reader = omfiles.OmFileReader.from_fsspec(s3_backend_with_cache, s3_test_file)
-    data = reader[2:4, 3:6, 0:100]
-    assert data.shape == (2, 3, 100)
-    assert data.dtype == np.float32
-    assert np.isfinite(data).all()
-    np.testing.assert_array_equal(data, s3_test_data[2:4, 3:6, 0:100])
+@pytest.mark.parametrize("cached", [False, True], ids=["uncached", "cached"])
+def test_s3_read(s3_options, s3_test_data, tmp_path, cached):
+    fs = S3FileSystem(**s3_options)
+    if cached:
+        fs = CachingFileSystem(fs=fs, cache_storage=str(tmp_path / "cache"))
+    with omfiles.OmFileReader.from_fsspec(fs, S3_TEST_FILE) as reader:
+        assert_s3_slice(reader[S3_SELECTION], s3_test_data)
 
 
 @pytest.mark.asyncio
-async def test_s3_read_async(s3_backend_async, s3_test_file, s3_test_data):
-    reader = await omfiles.OmFileReaderAsync.from_fsspec(s3_backend_async, s3_test_file)
-    data = await reader.read_array((slice(2, 4), slice(3, 6), slice(0, 100)))
-    assert data.shape == (2, 3, 100)
-    assert data.dtype == np.float32
-    assert np.isfinite(data).all()
-    np.testing.assert_array_equal(data, s3_test_data[2:4, 3:6, 0:100])
+async def test_s3_read_async(s3_options, s3_test_data):
+    fs = S3FileSystem(**s3_options, asynchronous=True)
+    reader = await omfiles.OmFileReaderAsync.from_fsspec(fs, S3_TEST_FILE)
+    assert_s3_slice(await reader.read_array(S3_SELECTION), s3_test_data)
 
 
 @filter_numpy_size_warning
-def test_s3_xarray(s3_options, s3_test_file, s3_test_data, tmp_path):
+def test_s3_xarray(s3_options, s3_test_data, tmp_path):
     backend = fsspec.open(
-        f"blockcache::s3://{s3_test_file}",
+        f"blockcache::s3://{S3_TEST_FILE}",
         mode="rb",
         s3=s3_options,
         blockcache={"cache_storage": str(tmp_path / "cache")},
     )
-    selection = (slice(2, 4), slice(3, 6), slice(0, 100))
     with xr.open_dataset(backend, engine="om") as ds:
-        np.testing.assert_array_equal(ds["temperature"][selection].values, s3_test_data[selection])
+        assert_s3_slice(ds["temperature"][S3_SELECTION].values, s3_test_data)
 
 
 def test_fsspec_reader_close(local_fs, temp_om_file):
