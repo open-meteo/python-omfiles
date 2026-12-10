@@ -68,6 +68,7 @@ jobs:
             before-script: |
               apt-get update && \
               apt-get install --assume-yes --no-install-recommends crossbuild-essential-arm64
+              export SYSROOT="${TARGET_SYSROOT:?missing cross-toolchain sysroot}"
             manylinux: "2_28"
             is-musl: false
 
