@@ -65,5 +65,6 @@ jobs:
         if: ${{ steps.release.outputs.release_created }}
         uses: PyO3/maturin-action@v1
         with:
+          maturin-version: 1.16.0
           command: upload
           args: --non-interactive --skip-existing dist/*
