@@ -19,6 +19,20 @@ inputs:
 runs:
   using: "composite"
   steps:
+    - name: Set up Buildx
+      if: inputs.target == 'x86_64-unknown-linux-gnu'
+      uses: docker/setup-buildx-action@v3
+
+    - name: Load manylinux builder with clang
+      if: inputs.target == 'x86_64-unknown-linux-gnu'
+      uses: docker/build-push-action@v6
+      with:
+        context: .github/actions/build-wheel
+        tags: omfiles-manylinux:ci
+        load: true
+        cache-from: type=gha,scope=omfiles-manylinux-x86_64
+        cache-to: type=gha,scope=omfiles-manylinux-x86_64,mode=max
+
     - name: Build wheel
       uses: PyO3/maturin-action@v1
       with:
@@ -27,5 +41,6 @@ runs:
         target: ${{ inputs.target }}
         args: ${{ inputs.args }}
         manylinux: ${{ inputs.manylinux }}
-        container: ${{ inputs.maturin-container }}
+        container: ${{ inputs.target == 'x86_64-unknown-linux-gnu' && 'omfiles-manylinux:ci' || inputs.maturin-container }}
+        sccache: ${{ inputs.target == 'x86_64-unknown-linux-gnu' }}
         before-script-linux: ${{ inputs.before-script-linux }}

@@ -36,10 +36,9 @@ jobs:
             runner: macos-15
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/cache-rust-build
+      - uses: Swatinem/rust-cache@v2
         with:
-          cache-name: rust-tests
-          key-postfix: ${{ matrix.platform.name }}
+          shared-key: rust-tests
       - uses: ./.github/actions/install-uv
         with:
           python-version: "3.12"
@@ -47,7 +46,6 @@ jobs:
       - uses: ./.github/actions/run-cargo-tests
 
   build:
-    needs: rust_tests
     name: Build Wheels - ${{ matrix.platform.name }}
     runs-on: ${{ matrix.platform.runner }}
     container: ${{ matrix.platform.container }}
@@ -57,7 +55,6 @@ jobs:
           - name: linux-x86_64
             runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            before-script: python3 -m ensurepip && cat /etc/os-release && yum install clang -y
             manylinux: "2_28"
             is-musl: false
 
@@ -100,7 +97,8 @@ jobs:
             is-musl: false
     steps:
       - uses: actions/checkout@v7
-      - uses: ./.github/actions/cache-rust-build
+      - if: matrix.platform.target != 'x86_64-unknown-linux-gnu'
+        uses: ./.github/actions/cache-rust-build
         with:
           cache-name: wheel-build
           key-postfix: ${{ matrix.platform.target }}-release
