@@ -1,2 +1,8 @@
-[target.aarch64-unknown-linux-gnu]
-env = { "SYSROOT" = "/usr/aarch64-linux-gnu", "CC" = "clang" }
+[env]
+CC_x86_64_unknown_linux_gnu = "clang"
+CC_aarch64_unknown_linux_gnu = { value = "clang", force = true }
+CC_x86_64_unknown_linux_musl = "clang"
+CC_x86_64_apple_darwin = "clang"
+CC_aarch64_apple_darwin = "clang"
+CC_x86_64_pc_windows_msvc = "clang"
+CC_aarch64_pc_windows_msvc = "clang"
