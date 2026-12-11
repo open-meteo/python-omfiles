@@ -32,7 +32,7 @@ workflows:
         - 'astral-sh/ruff-action@v4.1.0'
     '.github/workflows/plumber.yml':
         - 'actions/checkout@v7.0.1'
-        - 'getplumber/plumber@v0.7.23'
+        - 'getplumber/plumber@v0.7.29'
     '.github/workflows/release-please.yml':
         - 'actions/attest-build-provenance@v4'
         - 'actions/checkout@v7'
@@ -131,9 +131,9 @@ dependencies:
         commit: 'sha1-f87e5991a6d7451dcb8d9637bfbc97413f497069'
         owner_id: 5429470
         repo_id: 288485773
-    'getplumber/plumber@v0.7.23':
-        ref: 'v0.7.23'
-        commit: 'sha1-ec8cb3a7edd6a324b33e85109b627b2df6023d94'
+    'getplumber/plumber@v0.7.29':
+        ref: 'v0.7.29'
+        commit: 'sha1-e18ebae58440cee6258b2d0b4cd079047d640c62'
         owner_id: 255179076
         repo_id: 1137327132
         uses:
