@@ -810,7 +810,7 @@ dependencies = [
 [[package]]
 name = "omfiles"
 version = "0.1.0"
-source = "git+https://github.com/open-meteo/rust-omfiles?rev=1b702856912066b33919d862d72c534aae68574b#1b702856912066b33919d862d72c534aae68574b"
+source = "git+https://github.com/open-meteo/rust-omfiles?rev=46dd33dccdda0f1850253f877499fe87d9857c2a#46dd33dccdda0f1850253f877499fe87d9857c2a"
 dependencies = [
  "async-executor",
  "async-lock",

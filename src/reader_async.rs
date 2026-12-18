@@ -270,16 +270,9 @@ impl OmFileReaderAsync {
 
         // takes the reader, leaving None in the RwLock
         if let Some(reader) = guard.take() {
-            // Extract the backend before dropping reader
-            match &*reader.backend {
-                AsyncReaderBackendImpl::FsSpec(fs_backend) => {
-                    fs_backend.close()?;
-                }
-                AsyncReaderBackendImpl::Mmap(_) => {
-                    // Will be dropped automatically
-                }
+            if let AsyncReaderBackendImpl::FsSpec(backend) = reader.backend() {
+                backend.close()?;
             }
-            // The reader is dropped here when it goes out of scope
         }
 
         Ok(())
