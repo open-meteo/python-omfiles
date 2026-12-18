@@ -692,12 +692,12 @@ dependencies = [
 [[package]]
 name = "om-file-format-core"
 version = "0.1.0-alpha"
-source = "git+https://github.com/open-meteo/om-file-format-core-rs?rev=fdf8670c60c31132ab838a804d635c892deec9ae#fdf8670c60c31132ab838a804d635c892deec9ae"
+source = "git+https://github.com/open-meteo/om-file-format-core-rs?rev=f9430690670b4e0a57b2ff3e34e9b914a8b5271f#f9430690670b4e0a57b2ff3e34e9b914a8b5271f"
 
 [[package]]
 name = "omfiles"
 version = "0.1.0"
-source = "git+https://github.com/open-meteo/rust-omfiles?rev=ef92d8bddd09ca98bc94f0dea7ff9a770fd92850#ef92d8bddd09ca98bc94f0dea7ff9a770fd92850"
+source = "git+https://github.com/open-meteo/rust-omfiles?rev=6755f203d6f8c1124b777624e72a37ba793d5e6c#6755f203d6f8c1124b777624e72a37ba793d5e6c"
 dependencies = [
  "async-lock",
  "futures-util",
