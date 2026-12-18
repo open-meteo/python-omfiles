@@ -311,18 +311,9 @@ impl OmFileReader {
 
         // takes the reader, leaving None in the RwLock
         if let Some(reader) = guard.take() {
-            // Extract the backend before dropping reader
-            if let Ok(backend) = Arc::try_unwrap(reader.backend) {
-                match backend {
-                    ReaderBackendImpl::FsSpec(fs_backend) => {
-                        fs_backend.close()?;
-                    }
-                    ReaderBackendImpl::Mmap(_) => {
-                        // Will be dropped automatically
-                    }
-                }
+            if let Ok(ReaderBackendImpl::FsSpec(backend)) = Arc::try_unwrap(reader.into_backend()) {
+                backend.close()?;
             }
-            // The reader is dropped here when it goes out of scope
         }
 
         Ok(())
