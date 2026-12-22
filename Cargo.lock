@@ -697,7 +697,7 @@ source = "git+https://github.com/open-meteo/om-file-format-core-rs?rev=821d313b9
 [[package]]
 name = "omfiles"
 version = "0.1.0"
-source = "git+https://github.com/open-meteo/rust-omfiles?rev=7992cfef56632196a9b208cc14a140d595eeceec#7992cfef56632196a9b208cc14a140d595eeceec"
+source = "git+https://github.com/open-meteo/rust-omfiles?rev=8ba190e5027aeaff148e1c3e74cf9bd5f5f27c59#8ba190e5027aeaff148e1c3e74cf9bd5f5f27c59"
 dependencies = [
  "async-lock",
  "futures-util",
