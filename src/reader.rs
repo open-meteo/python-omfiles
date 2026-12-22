@@ -1,7 +1,11 @@
 use crate::{
-    array_index::ArrayIndex, compression::PyCompressionType, data_type::describe_dtype,
-    errors::convert_omfilesrs_error, fsspec_backend::FsSpecBackend, hierarchy::OmVariable,
-    typed_array::OmFileTypedArray,
+    array_index::ArrayIndex,
+    compression::PyCompressionType,
+    data_type::describe_dtype,
+    errors::convert_omfilesrs_error,
+    fsspec_backend::FsSpecBackend,
+    hierarchy::OmVariable,
+    typed_array::{finish_read, OmFileTypedArray},
 };
 use delegate::delegate;
 use num_traits::Zero;
@@ -488,119 +492,30 @@ impl OmFileReader {
     /// Raises:
     ///     IndexError: If a selector is unsupported or there are too many indices.
     ///     ValueError: If the requested ranges are invalid or if there's an error reading the data.
-    fn read_array<'py>(&self, py: Python<'_>, ranges: ArrayIndex) -> PyResult<OmFileTypedArray> {
+    fn read_array(&self, py: Python<'_>, ranges: ArrayIndex) -> PyResult<OmFileTypedArray> {
         py.detach(|| {
             self.with_reader(|reader| {
-                let array_reader = reader
+                use OmFileTypedArray as Array;
+                let array = reader
                     .expect_array_with_io_sizes(65536, 512)
                     .map_err(|_| Self::only_arrays_error())?;
-                let (read_ranges, output_shape) =
-                    ranges.get_ranges_and_output_shape(&self.shape)?;
-                let dtype = array_reader.data_type();
-
-                let untyped_py_array_or_error = match dtype {
-                    OmDataType::None
-                    | OmDataType::Int8
-                    | OmDataType::Uint8
-                    | OmDataType::Int16
-                    | OmDataType::Uint16
-                    | OmDataType::Int32
-                    | OmDataType::Uint32
-                    | OmDataType::Int64
-                    | OmDataType::Uint64
-                    | OmDataType::Float
-                    | OmDataType::Double
-                    | OmDataType::String => Err(Self::only_arrays_error()),
-                    OmDataType::Int8Array => {
-                        let array = read_and_process_array::<i8>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Int8(array))
-                    }
-                    OmDataType::Uint8Array => {
-                        let array = read_and_process_array::<u8>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Uint8(array))
-                    }
-                    OmDataType::Int16Array => {
-                        let array = read_and_process_array::<i16>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Int16(array))
-                    }
-                    OmDataType::Uint16Array => {
-                        let array = read_and_process_array::<u16>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Uint16(array))
-                    }
-                    OmDataType::Int32Array => {
-                        let array = read_and_process_array::<i32>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Int32(array))
-                    }
-                    OmDataType::Uint32Array => {
-                        let array = read_and_process_array::<u32>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Uint32(array))
-                    }
-                    OmDataType::Int64Array => {
-                        let array = read_and_process_array::<i64>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Int64(array))
-                    }
-                    OmDataType::Uint64Array => {
-                        let array = read_and_process_array::<u64>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Uint64(array))
-                    }
-                    OmDataType::FloatArray => {
-                        let array = read_and_process_array::<f32>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Float(array))
-                    }
-                    OmDataType::DoubleArray => {
-                        let array = read_and_process_array::<f64>(
-                            &array_reader,
-                            &read_ranges,
-                            &output_shape,
-                        )?;
-                        Ok(OmFileTypedArray::Double(array))
-                    }
-                    OmDataType::StringArray => {
-                        Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                            "String Arrays not currently supported",
-                        ))
-                    }
-                };
-
-                let untyped_py_array = untyped_py_array_or_error?;
-
-                return Ok(untyped_py_array);
+                let (ranges, shape) = ranges.get_ranges_and_output_shape(&self.shape)?;
+                match array.data_type() {
+                    OmDataType::Int8Array => read(&array, &ranges, &shape).map(Array::Int8),
+                    OmDataType::Uint8Array => read(&array, &ranges, &shape).map(Array::Uint8),
+                    OmDataType::Int16Array => read(&array, &ranges, &shape).map(Array::Int16),
+                    OmDataType::Uint16Array => read(&array, &ranges, &shape).map(Array::Uint16),
+                    OmDataType::Int32Array => read(&array, &ranges, &shape).map(Array::Int32),
+                    OmDataType::Uint32Array => read(&array, &ranges, &shape).map(Array::Uint32),
+                    OmDataType::Int64Array => read(&array, &ranges, &shape).map(Array::Int64),
+                    OmDataType::Uint64Array => read(&array, &ranges, &shape).map(Array::Uint64),
+                    OmDataType::FloatArray => read(&array, &ranges, &shape).map(Array::Float),
+                    OmDataType::DoubleArray => read(&array, &ranges, &shape).map(Array::Double),
+                    OmDataType::StringArray => Err(PyValueError::new_err(
+                        "String Arrays not currently supported",
+                    )),
+                    _ => Err(Self::only_arrays_error()),
+                }
             })
         })
     }
@@ -636,7 +551,7 @@ impl OmFileReader {
     }
 }
 
-fn read_and_process_array<T: Element + OmFileArrayDataType + Clone + Zero>(
+fn read<T: Element + OmFileArrayDataType + Clone + Zero>(
     reader: &OmFileArrayRs<impl OmFileReaderBackend>,
     read_ranges: &[Range<u64>],
     output_shape: &[usize],
@@ -645,13 +560,7 @@ fn read_and_process_array<T: Element + OmFileArrayDataType + Clone + Zero>(
         return Ok(ndarray::ArrayD::<T>::zeros(output_shape));
     }
 
-    let array = reader
-        .read::<T>(read_ranges)
-        .map_err(convert_omfilesrs_error)?;
-
-    Ok(array
-        .into_shape_with_order(output_shape)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?)
+    finish_read(reader.read(read_ranges), output_shape)
 }
 
 /// Small helper function to get the correct shape of the data. We need to
