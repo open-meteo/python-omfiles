@@ -1,3 +1,5 @@
+from itertools import pairwise
+
 import pyproj
 import pytest
 from omfiles.grids import GaussianGrid, OmGrid
@@ -325,3 +327,11 @@ def test_ecmwf_grid(ecmwf_ifs_grid: GaussianGrid):
     assert ecmwf_ifs_grid.shape == (1, 6599680)
     assert ecmwf_ifs_grid.latitude.shape == (1, 6599680)
     assert ecmwf_ifs_grid.longitude.shape == (1, 6599680)
+
+
+@pytest.mark.parametrize("size", [421120, 138346], ids=["O320", "N160"])
+def test_gaussian_coordinates_match_point_lookup(size):
+    grid = GaussianGrid("", (1, size))
+    for start, end in pairwise(grid._integral_table):
+        for i in (start, (start + end) // 2, end - 1):
+            assert (grid.latitude[0, i], grid.longitude[0, i]) == grid.get_coordinates(i, 0)

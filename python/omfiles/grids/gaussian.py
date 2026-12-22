@@ -1,5 +1,6 @@
 """Gaussian grid implementation for reduced Gaussian grids like ECMWF IFS."""
 
+from itertools import pairwise
 from typing import NamedTuple, Optional, Tuple
 
 import numpy as np
@@ -665,13 +666,15 @@ class GaussianGrid:
 
         return self._get_coordinates_from_gridpoint(x)
 
+    def _latitude_of_y(self, y: int) -> float:
+        dy = 180.0 / (2 * self.latitude_lines + 0.5)
+        return (self.latitude_lines - y - 1) * dy + dy / 2
+
     def _get_coordinates_from_gridpoint(self, gridpoint: int) -> LatLon:
         """Get coordinates from flat grid point index."""
         y, x, nx = self._get_pos(gridpoint)
 
-        # Calculate latitude
-        dy = 180.0 / (2 * self.latitude_lines + 0.5)
-        lat = (self.latitude_lines - y - 1) * dy + dy / 2
+        lat = self._latitude_of_y(y)
 
         # Calculate longitude
         dx = 360.0 / nx
@@ -754,13 +757,15 @@ class GaussianGrid:
 
     def _compute_coordinates(self) -> None:
         """Compute and cache latitude/longitude arrays for all grid points."""
-        lats = np.zeros(self.nx, dtype=np.float64)
-        lons = np.zeros(self.nx, dtype=np.float64)
+        lats = np.empty(self.nx, dtype=np.float64)
+        lons = np.empty(self.nx, dtype=np.float64)
 
-        for gridpoint in range(self.nx):
-            lat, lon = self._get_coordinates_from_gridpoint(gridpoint)
-            lats[gridpoint] = lat
-            lons[gridpoint] = lon
+        for y, (start, end) in enumerate(pairwise(self._integral_table)):
+            lats[start:end] = self._latitude_of_y(y)
+            nx = end - start
+            row = lons[start:end]
+            row[:] = np.arange(nx) * (360.0 / nx)
+            row[row >= 180] -= 360
 
         self._latitude = lats.reshape(self.shape)
         self._longitude = lons.reshape(self.shape)
