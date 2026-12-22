@@ -24,8 +24,8 @@ async-lock = "3.4"
 numpy = "0.30"
 num-traits = "0.2"
 delegate = "0.13"
-omfiles-rs = { git = "https://github.com/open-meteo/rust-omfiles", rev = "6755f203d6f8c1124b777624e72a37ba793d5e6c", package = "omfiles", features = ["metadata-tree"] }
-om-file-format-core = { git = "https://github.com/open-meteo/om-file-format-core-rs", rev = "f9430690670b4e0a57b2ff3e34e9b914a8b5271f", default-features = false }
+omfiles-rs = { git = "https://github.com/open-meteo/rust-omfiles", rev = "7992cfef56632196a9b208cc14a140d595eeceec", package = "omfiles", features = ["metadata-tree"] }
+om-file-format-core = { git = "https://github.com/open-meteo/om-file-format-core-rs", rev = "821d313b9213d7001b6805d89197c66d927e1d61", default-features = false }
 bytemuck = "1"
 
 [features]
