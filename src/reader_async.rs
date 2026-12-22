@@ -1,7 +1,10 @@
 use crate::{
-    array_index::ArrayIndex, compression::PyCompressionType, data_type::describe_dtype,
-    errors::convert_omfilesrs_error, fsspec_backend::AsyncFsSpecBackend,
-    typed_array::OmFileTypedArray,
+    array_index::ArrayIndex,
+    compression::PyCompressionType,
+    data_type::describe_dtype,
+    errors::convert_omfilesrs_error,
+    fsspec_backend::AsyncFsSpecBackend,
+    typed_array::{finish_read, OmFileTypedArray},
 };
 use async_lock::RwLock;
 use num_traits::Zero;
@@ -459,84 +462,28 @@ impl OmFileReaderAsync {
     ///     IndexError: If a selector is unsupported or there are too many indices.
     ///     ValueError: If the reader is closed.
     ///     TypeError: If the data type is not supported.
-    async fn read_array<'py>(&self, ranges: ArrayIndex) -> PyResult<OmFileTypedArray> {
-        // Convert the Python ranges to Rust ranges
-        let (read_ranges, output_shape) = ranges.get_ranges_and_output_shape(&self.shape)?;
-
-        let guard = self
-            .reader
-            .try_read()
-            .map_or_else(|| Err(Self::lock_error()), |reader| Ok(reader))?;
-
-        let reader = if let Some(reader) = &*guard {
-            Ok(reader)
-        } else {
-            Err(PyErr::new::<pyo3::exceptions::PyValueError, _>(
-                "I/O operation on closed reader or file",
-            ))
-        }?;
-
-        // Get the data type
-        let data_type = reader.data_type();
-        let result = match data_type {
-            OmDataType::Int8Array => {
-                let array =
-                    read_and_process_array::<i8>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Int8(array))
-            }
-            OmDataType::Int16Array => {
-                let array =
-                    read_and_process_array::<i16>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Int16(array))
-            }
-            OmDataType::Int32Array => {
-                let array =
-                    read_and_process_array::<i32>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Int32(array))
-            }
-            OmDataType::Int64Array => {
-                let array =
-                    read_and_process_array::<i64>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Int64(array))
-            }
-            OmDataType::Uint8Array => {
-                let array =
-                    read_and_process_array::<u8>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Uint8(array))
-            }
-            OmDataType::Uint16Array => {
-                let array =
-                    read_and_process_array::<u16>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Uint16(array))
-            }
-            OmDataType::Uint32Array => {
-                let array =
-                    read_and_process_array::<u32>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Uint32(array))
-            }
-            OmDataType::Uint64Array => {
-                let array =
-                    read_and_process_array::<u64>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Uint64(array))
-            }
-            OmDataType::FloatArray => {
-                let array =
-                    read_and_process_array::<f32>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Float(array))
-            }
-            OmDataType::DoubleArray => {
-                let array =
-                    read_and_process_array::<f64>(reader, &read_ranges, &output_shape).await?;
-                Ok(OmFileTypedArray::Double(array))
-            }
-            _ => {
-                return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(format!(
-                    "Invalid data type: {:?}",
-                    data_type
-                )));
-            }
-        };
-        result
+    async fn read_array(&self, ranges: ArrayIndex) -> PyResult<OmFileTypedArray> {
+        use OmFileTypedArray as Array;
+        let (ranges, shape) = ranges.get_ranges_and_output_shape(&self.shape)?;
+        let guard = self.reader.try_read().ok_or_else(Self::lock_error)?;
+        let reader = guard
+            .as_ref()
+            .ok_or_else(|| PyValueError::new_err("I/O operation on closed reader or file"))?;
+        match reader.data_type() {
+            OmDataType::Int8Array => read(reader, &ranges, &shape).await.map(Array::Int8),
+            OmDataType::Uint8Array => read(reader, &ranges, &shape).await.map(Array::Uint8),
+            OmDataType::Int16Array => read(reader, &ranges, &shape).await.map(Array::Int16),
+            OmDataType::Uint16Array => read(reader, &ranges, &shape).await.map(Array::Uint16),
+            OmDataType::Int32Array => read(reader, &ranges, &shape).await.map(Array::Int32),
+            OmDataType::Uint32Array => read(reader, &ranges, &shape).await.map(Array::Uint32),
+            OmDataType::Int64Array => read(reader, &ranges, &shape).await.map(Array::Int64),
+            OmDataType::Uint64Array => read(reader, &ranges, &shape).await.map(Array::Uint64),
+            OmDataType::FloatArray => read(reader, &ranges, &shape).await.map(Array::Float),
+            OmDataType::DoubleArray => read(reader, &ranges, &shape).await.map(Array::Double),
+            dtype => Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "Invalid data type: {dtype:?}"
+            ))),
+        }
     }
 
     /// Read the scalar value of the variable.
@@ -566,7 +513,7 @@ impl OmFileReaderAsync {
     }
 }
 
-async fn read_and_process_array<T>(
+async fn read<T>(
     reader: &OmFileReaderAsyncRs<AsyncReaderBackendImpl>,
     read_ranges: &[Range<u64>],
     output_shape: &[usize],
@@ -581,14 +528,7 @@ where
         return Ok(ndarray::ArrayD::<T>::zeros(output_shape));
     }
 
-    let array = reader
-        .read::<T>(read_ranges)
-        .await
-        .map_err(convert_omfilesrs_error)?;
-
-    Ok(array
-        .into_shape_with_order(output_shape)
-        .map_err(|e| PyValueError::new_err(e.to_string()))?)
+    finish_read(reader.read(read_ranges).await, output_shape)
 }
 
 /// Small helper function to get the correct shape of the data. We need to

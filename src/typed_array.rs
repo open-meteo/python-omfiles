@@ -30,6 +30,20 @@ pub enum OmFileTypedArray {
     Double(ArrayD<f64>),
 }
 
+/// Integer indices drop axes, while ordinary slices already have the requested shape.
+pub(crate) fn finish_read<T>(
+    result: Result<ArrayD<T>, omfiles_rs::OmFilesError>,
+    shape: &[usize],
+) -> PyResult<ArrayD<T>> {
+    let array = result.map_err(crate::errors::convert_omfilesrs_error)?;
+    if array.shape() == shape {
+        return Ok(array);
+    }
+    array
+        .into_shape_with_order(shape)
+        .map_err(|e| pyo3::exceptions::PyValueError::new_err(e.to_string()))
+}
+
 impl<'py> IntoPyObject<'py> for OmFileTypedArray {
     // The inner Python type this will convert to
     type Target = PyAny;
