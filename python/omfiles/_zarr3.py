@@ -32,12 +32,14 @@ from zarr.core.common import JSON, BytesLike, ChunkCoords
 
 from ._rust import RustPforCodec
 
+_ZARR_GE_3_1 = Version(version("zarr")) >= Version("3.1.0")
+
 
 def _from_zarr_dtype(dtype: Any) -> np.dtype:
     """
     Get a numpy data type from an array spec, depending on the zarr version.
     """
-    if Version(version("zarr")) >= Version("3.1.0"):
+    if _ZARR_GE_3_1:
         if hasattr(dtype, "to_native_dtype"):
             return dtype.to_native_dtype()
         elif hasattr(dtype, "type"):
