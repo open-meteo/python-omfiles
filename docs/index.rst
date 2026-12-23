@@ -18,7 +18,7 @@ Contributions are welcome! Please see the `GitHub repository <https://github.com
 License
 -------
 
-``omfiles`` is released under the GPLv2 license.
+``omfiles`` is released under the MIT license.
 
 ----
 

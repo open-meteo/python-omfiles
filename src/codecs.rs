@@ -1,28 +1,83 @@
+use bytemuck::Pod;
 use numpy::{
-    ndarray, IntoPyArray, PyArray1, PyArrayDescr, PyArrayDescrMethods, PyArrayDyn, PyArrayMethods,
-    PyUntypedArray, PyUntypedArrayMethods,
+    Element, PyArray1, PyArrayDescr, PyArrayDescrMethods, PyArrayDyn, PyArrayMethods,
+    PyUntypedArray,
 };
-use pyo3::exceptions::{PyTypeError, PyValueError};
+use om_file_format_core::codec::{
+    vp4::{self, Transform},
+    Layout, Word,
+};
+use pyo3::exceptions::{PyMemoryError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
-use std::ffi::c_uchar;
 
-fn get_dtype_size(dtype_str: &str) -> PyResult<usize> {
-    match dtype_str {
-        "int8" => Ok(1),
-        "uint8" => Ok(1),
-        "int16" => Ok(2),
-        "uint16" => Ok(2),
-        "int32" => Ok(4),
-        "uint32" => Ok(4),
-        "int64" => Ok(8),
-        "uint64" => Ok(8),
-        _ => Err(PyValueError::new_err(format!(
-            "Unsupported dtype: {}",
-            dtype_str
-        ))),
-    }
+// Keep the existing NumPy wire format. Signed values use zigzag deltas
+// over their unsigned bit patterns. Only 16- and 32-bit blocks are vertical.
+macro_rules! dispatch {
+    ($dtype:ident, $op:ident, $($arg:expr),+) => {{
+        let py = $dtype.py();
+        if $dtype.is_equiv_to(&numpy::dtype::<i8>(py)) {
+            $op::<i8, u8>($($arg,)+ Layout::Horizontal, Transform::Zigzag)
+        } else if $dtype.is_equiv_to(&numpy::dtype::<i16>(py)) {
+            $op::<i16, u16>($($arg,)+ Layout::Vertical128, Transform::Zigzag)
+        } else if $dtype.is_equiv_to(&numpy::dtype::<i32>(py)) {
+            $op::<i32, u32>($($arg,)+ Layout::Vertical128, Transform::Zigzag)
+        } else if $dtype.is_equiv_to(&numpy::dtype::<i64>(py)) {
+            $op::<i64, u64>($($arg,)+ Layout::Horizontal, Transform::Zigzag)
+        } else if $dtype.is_equiv_to(&numpy::dtype::<u8>(py)) {
+            $op::<u8, u8>($($arg,)+ Layout::Horizontal, Transform::Delta)
+        } else if $dtype.is_equiv_to(&numpy::dtype::<u16>(py)) {
+            $op::<u16, u16>($($arg,)+ Layout::Vertical128, Transform::Delta)
+        } else if $dtype.is_equiv_to(&numpy::dtype::<u32>(py)) {
+            $op::<u32, u32>($($arg,)+ Layout::Vertical128, Transform::Delta)
+        } else if $dtype.is_equiv_to(&numpy::dtype::<u64>(py)) {
+            $op::<u64, u64>($($arg,)+ Layout::Horizontal, Transform::Delta)
+        } else {
+            Err(PyTypeError::new_err(format!("Unsupported dtype: {}", $dtype)))
+        }
+    }};
+}
+
+fn buffer<T: Pod>(length: usize) -> PyResult<Vec<T>> {
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(length)
+        .map_err(|e| PyMemoryError::new_err(e.to_string()))?;
+    output.resize(length, T::zeroed());
+    Ok(output)
+}
+
+fn encode<T: Element + Pod, W: Word + Pod>(
+    array: &Bound<'_, PyUntypedArray>,
+    layout: Layout,
+    transform: Transform,
+) -> PyResult<Py<PyBytes>> {
+    let array = array.cast::<PyArrayDyn<T>>()?.try_readonly()?;
+    let words = bytemuck::cast_slice::<T, W>(array.as_slice()?);
+    let capacity =
+        vp4::max_encoded_len::<W>(words.len()).map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let mut output = buffer(capacity)?;
+    let written = vp4::encode(words, layout, transform, &mut output)
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(PyBytes::new(array.py(), &output[..written]).unbind())
+}
+
+fn decode<'py, T: Element + Pod, W: Word + Pod>(
+    data: &Bound<'py, PyBytes>,
+    length: usize,
+    layout: Layout,
+    transform: Transform,
+) -> PyResult<Bound<'py, PyUntypedArray>> {
+    let mut output = buffer::<T>(length)?;
+    vp4::decode(
+        data.as_bytes(),
+        layout,
+        transform,
+        bytemuck::cast_slice_mut::<T, W>(&mut output),
+    )
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    Ok(PyArray1::from_vec(data.py(), output).as_untyped().clone())
 }
 
 /// RustPforCodec codec for compressing and decompressing integer arrays.
@@ -56,107 +111,7 @@ impl RustPforCodec {
         array: &Bound<'py, PyUntypedArray>,
         dtype: &Bound<'py, PyArrayDescr>,
     ) -> PyResult<Py<PyBytes>> {
-        let py = array.py();
-
-        // Allocate output buffer with reasonable sizing
-        let element_size = get_dtype_size(&dtype.to_string())?;
-        let mut output_buffer: Vec<u8> = vec![0u8; array.len() * element_size * 2 + 1024];
-        let output_ptr = output_buffer.as_mut_ptr() as *mut c_uchar;
-
-        // Get contiguous data from numpy array
-        let bytes_written = if dtype.is_equiv_to(&numpy::dtype::<i8>(py)) {
-            let array = array.cast::<PyArrayDyn<i8>>()?;
-            let encoded_size = unsafe {
-                om_file_format_sys::p4nzenc8(
-                    array.as_slice_mut()?.as_mut_ptr() as *mut u8,
-                    array.len(),
-                    output_ptr,
-                )
-            };
-            encoded_size
-        } else if dtype.is_equiv_to(&numpy::dtype::<i16>(py)) {
-            let array = array.cast::<PyArrayDyn<i16>>()?;
-            let encoded_size = unsafe {
-                om_file_format_sys::p4nzenc128v16(
-                    array.as_slice_mut()?.as_mut_ptr() as *mut u16,
-                    array.len(),
-                    output_ptr,
-                )
-            };
-            encoded_size
-        } else if dtype.is_equiv_to(&numpy::dtype::<i32>(py)) {
-            let array = array.cast::<PyArrayDyn<i32>>()?;
-            let encoded_size = unsafe {
-                om_file_format_sys::p4nzenc128v32(
-                    array.as_slice_mut()?.as_mut_ptr() as *mut u32,
-                    array.len(),
-                    output_ptr,
-                )
-            };
-            encoded_size
-        } else if dtype.is_equiv_to(&numpy::dtype::<i64>(py)) {
-            let array = array.cast::<PyArrayDyn<i64>>()?;
-            let encoded_size = unsafe {
-                om_file_format_sys::p4nzenc64(
-                    array.as_slice_mut()?.as_mut_ptr() as *mut u64,
-                    array.len(),
-                    output_ptr,
-                )
-            };
-            encoded_size
-        } else if dtype.is_equiv_to(&numpy::dtype::<u8>(py)) {
-            let array = array.cast::<PyArrayDyn<u8>>()?;
-            let encoded_size = unsafe {
-                om_file_format_sys::p4ndenc8(
-                    array.as_slice_mut()?.as_mut_ptr(),
-                    array.len(),
-                    output_ptr,
-                )
-            };
-            encoded_size
-        } else if dtype.is_equiv_to(&numpy::dtype::<u16>(py)) {
-            let array = array.cast::<PyArrayDyn<u16>>()?;
-            let encoded_size = unsafe {
-                om_file_format_sys::p4ndenc128v16(
-                    array.as_slice_mut()?.as_mut_ptr(),
-                    array.len(),
-                    output_ptr,
-                )
-            };
-            encoded_size
-        } else if dtype.is_equiv_to(&numpy::dtype::<u32>(py)) {
-            let array = array.cast::<PyArrayDyn<u32>>()?;
-            let encoded_size = unsafe {
-                om_file_format_sys::p4ndenc128v32(
-                    array.as_slice_mut()?.as_mut_ptr(),
-                    array.len(),
-                    output_ptr,
-                )
-            };
-            encoded_size
-        } else if dtype.is_equiv_to(&numpy::dtype::<u64>(py)) {
-            let array = array.cast::<PyArrayDyn<u64>>()?;
-            let encoded_size = unsafe {
-                om_file_format_sys::p4ndenc64(
-                    array.as_slice_mut()?.as_mut_ptr(),
-                    array.len(),
-                    output_ptr,
-                )
-            };
-            encoded_size
-        } else {
-            return Err(PyTypeError::new_err(format!(
-                "Unsupported array dtype: {}",
-                array.getattr("dtype")?
-            )));
-        };
-
-        // Set the actual length and return PyBytes
-        unsafe {
-            output_buffer.set_len(bytes_written as usize);
-        }
-
-        Ok(PyBytes::new(py, &output_buffer).into())
+        dispatch!(dtype, encode, array)
     }
 
     /// Decompress RustPforCodec-compressed bytes into a numpy array.
@@ -171,115 +126,10 @@ impl RustPforCodec {
     #[pyo3(signature = (data, dtype, length))]
     fn decode_array<'py>(
         &self,
-        data: &Bound<'py, PyBytes>, // Compressed data,
+        data: &Bound<'py, PyBytes>,
         dtype: &Bound<'py, PyArrayDescr>,
         length: usize,
     ) -> PyResult<Bound<'py, PyUntypedArray>> {
-        // Get the raw pointers to work with
-        let input_ptr = data.as_bytes().as_ptr();
-        let py = data.py();
-
-        // Empty data check
-        let input_size = data.len()?;
-        if input_size == 0 {
-            return Ok(PyArray1::<i8>::from_vec(py, vec![]).as_untyped().to_owned());
-        }
-
-        let untyped_array = if dtype.is_equiv_to(&numpy::dtype::<i8>(py)) {
-            let mut array =
-                ndarray::Array1::<i8>::from_shape_vec((length,), vec![0; length]).unwrap();
-            let _encoded_size = unsafe {
-                om_file_format_sys::p4nzdec8(
-                    input_ptr as *mut u8,
-                    length,
-                    array.as_slice_mut().unwrap().as_mut_ptr() as *mut u8,
-                )
-            };
-            array.into_pyarray(py).as_untyped().to_owned()
-        } else if dtype.is_equiv_to(&numpy::dtype::<i16>(py)) {
-            let mut array =
-                ndarray::Array1::<i16>::from_shape_vec((length,), vec![0; length]).unwrap();
-            let _encoded_size = unsafe {
-                om_file_format_sys::p4nzdec128v16(
-                    input_ptr as *mut u8,
-                    length,
-                    array.as_slice_mut().unwrap().as_mut_ptr() as *mut u16,
-                )
-            };
-            array.into_pyarray(py).as_untyped().to_owned()
-        } else if dtype.is_equiv_to(&numpy::dtype::<i32>(py)) {
-            let mut array =
-                ndarray::Array1::<i32>::from_shape_vec((length,), vec![0; length]).unwrap();
-            let _encoded_size = unsafe {
-                om_file_format_sys::p4nzdec128v32(
-                    input_ptr as *mut u8,
-                    length,
-                    array.as_slice_mut().unwrap().as_mut_ptr() as *mut u32,
-                )
-            };
-            array.into_pyarray(py).as_untyped().to_owned()
-        } else if dtype.is_equiv_to(&numpy::dtype::<i64>(py)) {
-            let mut array =
-                ndarray::Array1::<i64>::from_shape_vec((length,), vec![0; length]).unwrap();
-            let _encoded_size = unsafe {
-                om_file_format_sys::p4nzdec64(
-                    input_ptr as *mut u8,
-                    length,
-                    array.as_slice_mut().unwrap().as_mut_ptr() as *mut u64,
-                )
-            };
-            array.into_pyarray(py).as_untyped().to_owned()
-        } else if dtype.is_equiv_to(&numpy::dtype::<u8>(py)) {
-            let mut array =
-                ndarray::Array1::<u8>::from_shape_vec((length,), vec![0; length]).unwrap();
-            let _encoded_size = unsafe {
-                om_file_format_sys::p4nddec8(
-                    input_ptr as *mut u8,
-                    length,
-                    array.as_slice_mut().unwrap().as_mut_ptr() as *mut u8,
-                )
-            };
-            array.into_pyarray(py).as_untyped().to_owned()
-        } else if dtype.is_equiv_to(&numpy::dtype::<u16>(py)) {
-            let mut array =
-                ndarray::Array1::<u16>::from_shape_vec((length,), vec![0; length]).unwrap();
-            let _encoded_size = unsafe {
-                om_file_format_sys::p4nddec128v16(
-                    input_ptr as *mut u8,
-                    length,
-                    array.as_slice_mut().unwrap().as_mut_ptr() as *mut u16,
-                )
-            };
-            array.into_pyarray(py).as_untyped().to_owned()
-        } else if dtype.is_equiv_to(&numpy::dtype::<u32>(py)) {
-            let mut array =
-                ndarray::Array1::<u32>::from_shape_vec((length,), vec![0; length]).unwrap();
-            let _encoded_size = unsafe {
-                om_file_format_sys::p4nddec128v32(
-                    input_ptr as *mut u8,
-                    length,
-                    array.as_slice_mut().unwrap().as_mut_ptr() as *mut u32,
-                )
-            };
-            array.into_pyarray(py).as_untyped().to_owned()
-        } else if dtype.is_equiv_to(&numpy::dtype::<u64>(py)) {
-            let mut array =
-                ndarray::Array1::<u64>::from_shape_vec((length,), vec![0; length]).unwrap();
-            let _encoded_size = unsafe {
-                om_file_format_sys::p4nddec64(
-                    input_ptr as *mut u8,
-                    length,
-                    array.as_slice_mut().unwrap().as_mut_ptr() as *mut u64,
-                )
-            };
-            array.into_pyarray(py).as_untyped().to_owned()
-        } else {
-            return Err(PyTypeError::new_err(format!(
-                "Unsupported dtype: {}",
-                dtype
-            )));
-        };
-
-        Ok(untyped_array)
+        dispatch!(dtype, decode, data, length)
     }
 }
