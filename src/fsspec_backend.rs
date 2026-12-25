@@ -6,11 +6,22 @@ use pyo3::types::PyDict;
 use pyo3::Python;
 use pyo3_async_runtimes::async_std::into_future;
 
+fn checked_end(offset: u64, count: u64, size: usize) -> Result<u64, OmFilesError> {
+    offset
+        .checked_add(count)
+        .filter(|&end| end <= size as u64)
+        .ok_or(OmFilesError::InvalidBackendRead {
+            offset,
+            count,
+            size,
+        })
+}
+
 /// An asynchronous backend for reading files using fsspec.
 pub struct AsyncFsSpecBackend {
     fs: Py<PyAny>,
     path: String,
-    file_size: u64,
+    file_size: usize,
 }
 
 impl AsyncFsSpecBackend {
@@ -25,7 +36,7 @@ impl AsyncFsSpecBackend {
         })?;
         let size_result = fut.await?;
 
-        let size = Python::attach(|py| size_result.bind(py).extract::<u64>())?;
+        let size = Python::attach(|py| size_result.bind(py).extract::<usize>())?;
 
         Ok(Self {
             fs,
@@ -45,20 +56,21 @@ impl OmFileReaderBackendAsync for AsyncFsSpecBackend {
     type Bytes = PyBackedBytes;
 
     fn count_async(&self) -> usize {
-        self.file_size as usize
+        self.file_size
     }
 
     // This function calls an async read_bytes method on the Python file object
     // and transforms it into a future that can be awaited
     // This allows us to execute multiple asynchronous operations concurrently
     async fn get_bytes_async(&self, offset: u64, count: u64) -> Result<Self::Bytes, OmFilesError> {
+        let end = checked_end(offset, count, self.file_size)?;
         let fut = Python::attach(|py| {
             let bound_fs = self.fs.bind(py);
             // We only use named parameters here, because positional arguments can
             // be different between different implementations of the super class!
             let kwargs = PyDict::new(py);
             kwargs.set_item("start", offset)?;
-            kwargs.set_item("end", offset + count)?;
+            kwargs.set_item("end", end)?;
             kwargs.set_item("path", &self.path)?;
             let coroutine = bound_fs.call_method("_cat_file", (), Some(&kwargs))?;
             into_future(coroutine)
@@ -86,7 +98,7 @@ impl OmFileReaderBackendAsync for AsyncFsSpecBackend {
 pub struct FsSpecBackend {
     fs: Py<PyAny>,
     path: String,
-    file_size: u64,
+    file_size: usize,
 }
 
 impl FsSpecBackend {
@@ -95,7 +107,7 @@ impl FsSpecBackend {
             let bound_fs = fs.bind(py);
             bound_fs
                 .call_method1("size", (path.clone(),))?
-                .extract::<u64>()
+                .extract::<usize>()
         })?;
 
         Ok(Self {
@@ -115,7 +127,7 @@ impl OmFileReaderBackend for FsSpecBackend {
     type Bytes<'a> = PyBackedBytes;
 
     fn count(&self) -> usize {
-        self.file_size as usize
+        self.file_size
     }
 
     fn prefetch_data(&self, _offset: usize, _count: usize) {
@@ -128,13 +140,14 @@ impl OmFileReaderBackend for FsSpecBackend {
         offset: u64,
         count: u64,
     ) -> Result<Self::Bytes<'_>, omfiles_rs::OmFilesError> {
+        let end = checked_end(offset, count, self.file_size)?;
         let bytes = Python::attach(|py| -> PyResult<PyBackedBytes> {
             let bound_fs = self.fs.bind(py);
             // We only use named parameters here, because positional arguments can
             // be different between different implementations of the super class!
             let kwargs = PyDict::new(py);
             kwargs.set_item("start", offset)?;
-            kwargs.set_item("end", offset + count)?;
+            kwargs.set_item("end", end)?;
             kwargs.set_item("path", &self.path)?;
             bound_fs
                 .call_method("cat_file", (), Some(&kwargs))?
@@ -202,6 +215,39 @@ mod tests {
 
     use super::*;
     use std::error::Error;
+
+    #[test]
+    fn invalid_ranges_fail_before_calling_python() {
+        use std::task::{Context, Poll, Waker};
+
+        Python::initialize();
+        // None has no I/O methods. Calling it would return a Python error.
+        let (sync, asynchronous) = Python::attach(|py| {
+            (
+                FsSpecBackend {
+                    fs: py.None(),
+                    path: String::new(),
+                    file_size: 8,
+                },
+                AsyncFsSpecBackend {
+                    fs: py.None(),
+                    path: String::new(),
+                    file_size: 8,
+                },
+            )
+        });
+        for (offset, count) in [(u64::MAX, 2), (7, 2), (9, 0)] {
+            assert!(matches!(
+                sync.get_bytes(offset, count),
+                Err(OmFilesError::InvalidBackendRead { size: 8, .. })
+            ));
+            let mut read = std::pin::pin!(asynchronous.get_bytes_async(offset, count));
+            assert!(matches!(
+                std::future::Future::poll(read.as_mut(), &mut Context::from_waker(Waker::noop())),
+                Poll::Ready(Err(OmFilesError::InvalidBackendRead { size: 8, .. }))
+            ));
+        }
+    }
 
     #[test]
     fn test_fsspec_backend() -> Result<(), Box<dyn Error>> {
