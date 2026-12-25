@@ -177,7 +177,15 @@ impl OmFileWriterBackend for FsSpecWriterBackend {
             let py_bytes = pyo3::types::PyBytes::new(py, data);
             // We need to write to the open_fs. Otherwise fsspec does not
             // provide an API which correctly buffers the data.
-            bound_file.call_method1("write", (py_bytes,))?;
+            let written = bound_file
+                .call_method1("write", (py_bytes,))?
+                .extract::<usize>()?;
+            if written != data.len() {
+                return Err(pyo3::exceptions::PyOSError::new_err(format!(
+                    "Expected to write {} bytes, backend reported {written}",
+                    data.len()
+                )));
+            }
             Ok(())
         })
         .map_err(|e: pyo3::PyErr| {
