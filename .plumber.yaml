@@ -17,6 +17,8 @@ github:
         - astral-sh/ruff-action
         - astral-sh/setup-uv
         - dawidd6/action-download-artifact
+        - docker/build-push-action
+        - docker/setup-buildx-action
         - googleapis/release-please-action
         - PyO3/maturin-action
         - Swatinem/rust-cache
