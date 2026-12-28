@@ -256,3 +256,20 @@ def test_fsspec_multithreaded_read(memory_fs):
     assert len(results) == num_threads
     for i, arr in enumerate(results):
         np.testing.assert_array_equal(arr, data[i * slice_size : (i + 1) * slice_size, :])
+
+
+@pytest.mark.parametrize("count", [0, -1, 1, None, 100000])
+def test_incomplete_fsspec_write_fails_on_close(count):
+    class Sink:
+        def open(self, path, mode):
+            return self
+
+        def write(self, data):
+            return count
+
+    writer = omfiles.OmFileWriter.from_fsspec(Sink(), "output.om")
+    root = writer.write_scalar("payload", name="root")
+    with pytest.raises(RuntimeError, match="Failed to write to fsspec backend"):
+        writer.close(root)
+    assert not writer.closed
+    writer.discard()
