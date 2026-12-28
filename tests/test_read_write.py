@@ -627,3 +627,15 @@ def test_child_traversal(temp_hierarchical_om_file):
     assert var2_reader.name == "variable2"
     assert var2_reader.dtype == np.int64
     np.testing.assert_array_equal(var2_reader[:], np.arange(50 * 5).reshape(50, 5) * 2)
+
+
+@pytest.mark.asyncio
+async def test_mapped_child_outlives_async_parent(temp_hierarchical_om_file):
+    with await omfiles.OmFileReaderAsync.from_path(temp_hierarchical_om_file) as root:
+        child = await root.get_child_by_index(1)
+
+    with child:
+        assert child.name == "variable2"
+        expected = np.arange(50 * 5).reshape(50, 5) * 2
+        for row in (0, 49):
+            np.testing.assert_array_equal(await child.read_array((row, slice(None))), expected[row])

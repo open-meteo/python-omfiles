@@ -12,7 +12,7 @@ classifiers = [
 ]
 dynamic = ["version"]
 readme = "README.md"
-license = "GPL-2.0-only"
+license = "MIT"
 authors = [
     { name = "Terraputix", email = "terraputix@mailbox.org" },
 ]

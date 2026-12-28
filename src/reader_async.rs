@@ -4,6 +4,7 @@ use crate::{
     data_type::describe_dtype,
     errors::convert_omfilesrs_error,
     fsspec_backend::AsyncFsSpecBackend,
+    reader::{ReaderBackend, ReaderBytes},
     typed_array::{finish_read, OmFileTypedArray},
 };
 use async_lock::RwLock;
@@ -15,24 +16,19 @@ use numpy::{
 use omfiles_rs::{
     reader_async::OmFileReaderAsync as OmFileReaderAsyncRs,
     traits::{
-        OmArrayVariable, OmFileArrayDataType, OmFileAsyncReadable, OmFileReaderBackendAsync,
-        OmFileScalarDataType, OmFileVariable, OmScalarVariable,
+        MetadataBytes, OmArrayVariable, OmFileArrayDataType, OmFileAsyncReadable,
+        OmFileReaderBackendAsync, OmFileScalarDataType, OmFileVariable, OmScalarVariable,
     },
     FileAccessMode, MmapFile, OmDataType,
 };
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    pybacked::PyBackedBytes,
     types::PyTuple,
     BoundObject,
 };
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
-use std::{
-    fs::File,
-    ops::{Deref, Range},
-    sync::Arc,
-};
+use std::{fs::File, ops::Range, sync::Arc};
 
 /// An OmFileReaderAsync class for reading .om files asynchronously.
 ///
@@ -549,29 +545,23 @@ fn get_chunk_shape(reader: &OmFileReaderAsyncRs<AsyncReaderBackendImpl>) -> Vec<
     }
 }
 
-enum AsyncReaderBackendImpl {
-    FsSpec(AsyncFsSpecBackend),
-    Mmap(MmapFile),
-}
-
-enum AsyncReaderBytes {
-    FsSpec(PyBackedBytes),
-    Mmap(Vec<u8>),
-}
-
-impl Deref for AsyncReaderBytes {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        match self {
-            Self::FsSpec(bytes) => bytes,
-            Self::Mmap(bytes) => bytes,
-        }
-    }
-}
+type AsyncReaderBackendImpl = ReaderBackend<AsyncFsSpecBackend>;
 
 impl OmFileReaderBackendAsync for AsyncReaderBackendImpl {
-    type Bytes = AsyncReaderBytes;
+    type Bytes = ReaderBytes<Vec<u8>>;
+
+    async fn get_metadata_async(
+        &self,
+        offset: u64,
+        count: u64,
+    ) -> Result<MetadataBytes<Self>, omfiles_rs::OmFilesError> {
+        match self {
+            Self::Mmap(_) => Ok(Self::mapped_metadata()),
+            Self::FsSpec(fs) => Ok(MetadataBytes::Response(Box::new(
+                fs.get_bytes_async(offset, count).await?,
+            ))),
+        }
+    }
 
     fn count_async(&self) -> usize {
         match self {
@@ -589,11 +579,11 @@ impl OmFileReaderBackendAsync for AsyncReaderBackendImpl {
             Self::FsSpec(backend) => backend
                 .get_bytes_async(offset, count)
                 .await
-                .map(AsyncReaderBytes::FsSpec),
+                .map(ReaderBytes::FsSpec),
             Self::Mmap(backend) => backend
                 .get_bytes_async(offset, count)
                 .await
-                .map(AsyncReaderBytes::Mmap),
+                .map(ReaderBytes::Mmap),
         }
     }
 }

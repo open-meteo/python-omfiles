@@ -16,7 +16,7 @@ use numpy::{
 use omfiles_rs::{
     reader::{OmFileArray as OmFileArrayRs, OmFileReader as OmFileReaderRs},
     traits::{
-        OmArrayVariable, OmFileArrayDataType, OmFileReadable, OmFileReaderBackend,
+        MetadataBytes, OmArrayVariable, OmFileArrayDataType, OmFileReadable, OmFileReaderBackend,
         OmFileScalarDataType, OmFileVariable, OmFileVariableMetadataTree, OmScalarVariable,
     },
     FileAccessMode, MmapFile, OmDataType, OmFilesError,
@@ -581,18 +581,28 @@ fn get_chunk_shape<Backend: OmFileReaderBackend>(reader: &OmFileReaderRs<Backend
     }
 }
 
-/// Concrete wrapper type for the backend implementation, delegating to the appropriate backend
-enum ReaderBackendImpl {
+pub(crate) enum ReaderBackend<F> {
     Mmap(MmapFile),
-    FsSpec(FsSpecBackend),
+    FsSpec(F),
 }
 
-enum ReaderBytes<'a> {
-    Mmap(&'a [u8]),
+impl<F> ReaderBackend<F> {
+    pub(crate) fn mapped_metadata() -> MetadataBytes<Self> {
+        MetadataBytes::Shared(|backend| match backend {
+            Self::Mmap(file) => file.as_ref(),
+            Self::FsSpec(_) => unreachable!("only mapped readers share file storage"),
+        })
+    }
+}
+
+type ReaderBackendImpl = ReaderBackend<FsSpecBackend>;
+
+pub(crate) enum ReaderBytes<M> {
+    Mmap(M),
     FsSpec(PyBackedBytes),
 }
 
-impl Deref for ReaderBytes<'_> {
+impl<M: Deref<Target = [u8]>> Deref for ReaderBytes<M> {
     type Target = [u8];
 
     fn deref(&self) -> &Self::Target {
@@ -604,7 +614,16 @@ impl Deref for ReaderBytes<'_> {
 }
 
 impl OmFileReaderBackend for ReaderBackendImpl {
-    type Bytes<'a> = ReaderBytes<'a>;
+    type Bytes<'a> = ReaderBytes<&'a [u8]>;
+
+    fn get_metadata(&self, offset: u64, count: u64) -> Result<MetadataBytes<Self>, OmFilesError> {
+        match self {
+            Self::Mmap(_) => Ok(Self::mapped_metadata()),
+            Self::FsSpec(fs) => Ok(MetadataBytes::Response(Box::new(
+                fs.get_bytes(offset, count)?,
+            ))),
+        }
+    }
 
     // We must implement `get_bytes` manually to handle the type unification.
     fn get_bytes(&self, offset: u64, count: u64) -> Result<Self::Bytes<'_>, OmFilesError> {

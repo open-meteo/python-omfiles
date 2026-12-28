@@ -5,6 +5,7 @@ import pytest
 
 # skip test if numcodecs.zarr3 cannot be imported
 pytest.importorskip("numcodecs.zarr3")
+from omfiles._rust import RustPforCodec
 from omfiles._zarr3 import PforCodec, PforSerializer
 from zarr import create_array
 from zarr.abc.store import Store
@@ -28,6 +29,20 @@ def store(request):
 
 
 test_dtypes = [np.int8, np.uint8, np.int16, np.uint16, np.int32, np.uint32, np.int64, np.uint64]
+
+
+@pytest.mark.parametrize("dtype", test_dtypes)
+def test_pfor_full_block_and_tail(dtype) -> None:
+    """Exercise a full block of 128 deltas and a partial block after the initial value."""
+    codec = RustPforCodec()
+    values = np.arange(140, dtype=dtype) ** 2
+    values.flags.writeable = False
+    encoded = codec.encode_array(values, values.dtype)
+    decoded = codec.decode_array(encoded, values.dtype, values.size)
+    np.testing.assert_array_equal(decoded, values, strict=True)
+
+    with pytest.raises(ValueError):
+        codec.decode_array(encoded[:-1], values.dtype, values.size)
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="Requires Python >= 3.11")
